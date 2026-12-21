@@ -1,5 +1,6 @@
 """Main orchestrator for the scalable multi-project Design System Auditor."""
 
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from ..gitignore import GitIgnoreFilter
@@ -13,21 +14,58 @@ from .tokens import (
     resolve_token_value,
 )
 
-DEFAULT_EXTENSIONS = (".vue", ".css", ".scss", ".tsx", ".jsx", ".svelte", ".html")
+DEFAULT_EXTENSIONS = (".vue", ".css", ".scss", ".ts", ".js", ".tsx", ".jsx", ".svelte", ".html")
 
 DEFAULT_RULES = {
     "hardcoded_colors": True,
+    "token_fallback": True,
+    "deprecated_tokens": True,
     "undefined_tokens": True,
     "duplicate_tokens": True,
     "contrast": True,
     "unicode_icons": True,
+    "icon_library": True,
     "svg_viewbox": True,
+    "large_inline_svg": True,
     "inline_styles": True,
     "important": True,
     "hardcoded_font": True,
+    "font_size": True,
     "z_index_magic": True,
     "a11y_basic": True,
 }
+
+_ONLY_CATEGORY_MAP = {
+    "colors": {"hardcoded_colors", "token_fallback", "deprecated_tokens", "undefined_tokens", "duplicate_tokens"},
+    "typography": {"hardcoded_font", "font_size"},
+    "contrast": {"contrast"},
+    "icons": {"unicode_icons", "icon_library", "svg_viewbox", "large_inline_svg"},
+    "a11y": {"a11y_basic"},
+}
+
+
+def _is_exempt(rel_path: str, exempt_patterns: List[str]) -> bool:
+    norm = rel_path.replace("\\", "/")
+    for pat in exempt_patterns:
+        pat_norm = pat.replace("\\", "/").lstrip("./")
+        if norm == pat_norm or fnmatch(norm, pat_norm):
+            return True
+    return False
+
+
+def _parse_contrast_pair(entry: Any) -> Optional[Tuple[str, str, str]]:
+    """Return (fg_var, bg_var, level) where level is 'normal' or 'large'."""
+    if isinstance(entry, dict):
+        fg, bg = entry.get("fg"), entry.get("bg")
+        level = str(entry.get("level", "normal")).lower()
+        if fg and bg:
+            return (str(fg), str(bg), level)
+    elif isinstance(entry, (list, tuple)):
+        if len(entry) == 2:
+            return (str(entry[0]), str(entry[1]), "normal")
+        if len(entry) >= 3:
+            return (str(entry[0]), str(entry[1]), str(entry[2]).lower())
+    return None
 
 
 def _resolve_token_paths(
@@ -49,7 +87,7 @@ def _resolve_token_paths(
 
 def _audit_contrast(
     themes: Dict[str, Dict[str, str]],
-    configured_pairs: Optional[List[List[str]]],
+    configured_pairs: Optional[List[Any]],
     min_aa: float,
     min_large: float,
 ) -> dict:
@@ -62,13 +100,13 @@ def _audit_contrast(
             continue
 
         if configured_pairs:
-            pairs: List[Tuple[str, str]] = [
-                (p[0], p[1]) for p in configured_pairs if isinstance(p, (list, tuple)) and len(p) == 2
+            pairs: List[Tuple[str, str, str]] = [
+                parsed for p in configured_pairs if (parsed := _parse_contrast_pair(p)) is not None
             ]
         else:
-            pairs = infer_contrast_pairs(theme_tokens, default_tokens)
+            pairs = [(fg, bg, "normal") for fg, bg in infer_contrast_pairs(theme_tokens, default_tokens)]
 
-        for fg_var, bg_var in pairs:
+        for fg_var, bg_var, level in pairs:
             fg_val = resolve_token_value(fg_var, theme_tokens, default_tokens)
             bg_val = resolve_token_value(bg_var, theme_tokens, default_tokens)
             if not fg_val or not bg_val:
@@ -76,13 +114,16 @@ def _audit_contrast(
             cr = contrast_ratio(fg_val, bg_val)
             if cr is None:
                 continue
-            ev = evaluate_contrast(cr, min_aa=min_aa, min_large=min_large)
-            if ev["status"] == "FAIL":
+            threshold = min_large if level == "large" else min_aa
+            ev = evaluate_contrast(cr, min_aa=threshold, min_large=min_large)
+            failed = (cr < min_large) if level == "large" else (ev["status"] == "FAIL")
+            if failed:
                 failures_count += 1
             checked_pairs.append({
                 "theme": theme_name,
                 "fg_token": fg_var,
                 "bg_token": bg_var,
+                "level": level,
                 "fg_value": fg_val,
                 "bg_value": bg_val,
                 **ev,
@@ -99,6 +140,7 @@ def check_design(
     ignore_filter: Optional[GitIgnoreFilter] = None,
     root_dir: Optional[Path] = None,
     design_cfg: Optional[Dict[str, Any]] = None,
+    only: Optional[List[str]] = None,
 ) -> dict:
     """Audit frontend files for design token compliance, WCAG contrast, SVG icons, and a11y."""
     root = (root_dir or Path.cwd()).resolve()
@@ -108,10 +150,23 @@ def check_design(
     cfg = design_cfg or {}
     extensions = tuple(e.lower() for e in cfg.get("extensions", DEFAULT_EXTENSIONS))
     rules_cfg = {**DEFAULT_RULES, **cfg.get("rules", {})}
+    if only:
+        enabled_subset: Set[str] = set()
+        for cat in only:
+            enabled_subset.update(_ONLY_CATEGORY_MAP.get(cat.strip().lower(), set()))
+        rules_cfg = {k: (v and k in enabled_subset) for k, v in rules_cfg.items()}
+
     allowed_unicode: Set[str] = set(cfg.get("allowed_unicode", []))
     max_z_index = int(cfg.get("max_z_index", 100))
+    max_svg_lines = int(cfg.get("max_svg_lines", 20))
     min_aa = float(cfg.get("min_contrast_aa", 4.5))
     min_large = float(cfg.get("min_contrast_large", 3.0))
+    exempt_files: List[str] = list(cfg.get("exempt_files", []))
+    require_exempt_reason = bool(cfg.get("require_exempt_reason", True))
+    deprecated_tokens: Set[str] = set(cfg.get("deprecated_tokens", []))
+    typography_token_prefix = str(cfg.get("typography_token_prefix", "--fs-"))
+    allow_clamp = bool(cfg.get("allow_clamp", True))
+    icon_library = str(cfg.get("icon_library", ""))
 
     if not target_dirs:
         candidates = [root / "frontend" / "src", root / "src", root / "app"]
@@ -156,6 +211,23 @@ def check_design(
 
             scanned_paths.add(resolved)
             total_files += 1
+            rel_path = str(filepath.relative_to(root) if root in filepath.parents else filepath)
+
+            if exempt_files and _is_exempt(rel_path, exempt_files):
+                if require_exempt_reason:
+                    try:
+                        text = filepath.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        text = ""
+                    if "exception:" not in text.lower():
+                        issues_by_file[rel_path] = [{
+                            "line_no": 1,
+                            "rule": "missing-exempt-reason",
+                            "matched": rel_path,
+                            "message": "Exempt file is missing an `exception:` comment explaining why it is exempt.",
+                        }]
+                continue
+
             is_token_file = resolved in token_path_set
 
             res = scan_design_file(
@@ -165,6 +237,11 @@ def check_design(
                 rules_cfg=rules_cfg,
                 allowed_unicode=allowed_unicode,
                 max_z_index=max_z_index,
+                deprecated_tokens=deprecated_tokens,
+                typography_token_prefix=typography_token_prefix,
+                allow_clamp=allow_clamp,
+                icon_library=icon_library,
+                max_svg_lines=max_svg_lines,
             )
 
             total_css_vars += res["css_vars_used"]
@@ -173,7 +250,6 @@ def check_design(
             total_undefined_tokens += res["undefined_tokens"]
 
             if res["issues"]:
-                rel_path = str(filepath.relative_to(root) if root in filepath.parents else filepath)
                 issues_by_file[rel_path] = res["issues"]
 
     duplicate_tokens_count = 0

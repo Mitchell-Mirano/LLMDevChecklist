@@ -57,6 +57,18 @@ def main():
     audit_parser.add_argument("--verbose", "-v", action="store_true", help="Print line-by-line detailed findings in terminal")
     audit_parser.add_argument("--no-gitignore", action="store_true", help="Disable .gitignore rules exclusion")
 
+    # Command: design
+    design_parser = subparsers.add_parser(
+        "design",
+        help="[Read Only] Run design system auditor (colors, typography, WCAG contrast, icons, a11y)"
+    )
+    design_parser.add_argument("paths", nargs="*", help="Specific files or directories to audit (default: from config)")
+    design_parser.add_argument("--only", help="Comma-separated categories to run: colors,typography,contrast,icons,a11y")
+    design_parser.add_argument("--format", choices=["text", "json", "llm"], default="text", help="Output format: text (default), json, or llm")
+    design_parser.add_argument("--llm", action="store_true", help="Shortcut for --format llm")
+    design_parser.add_argument("--verbose", "-v", action="store_true", help="Print line-by-line detailed findings in terminal")
+    design_parser.add_argument("--no-gitignore", action="store_true", help="Disable .gitignore rules exclusion")
+
     # Command: run (Default combination)
     all_parser = subparsers.add_parser(
         "run",
@@ -226,6 +238,43 @@ def main():
                             print(f"  ⚠️  Contrast FAIL [{pair['theme']}]: {pair['fg_token']} on {pair['bg_token']} = {pair['ratio']}:1 (< 4.5:1)")
 
             print("\n💡 Tip: Run `checklist audit --format llm` for an AI Agent action prompt, or `--format json` for CI/CD integration!")
+
+    # ── CATEGORY 3: DEDICATED DESIGN AUDITOR ─────────────────────────────────
+    if mode == "design":
+        only_raw = getattr(args, "only", None)
+        only_cats = [c.strip() for c in only_raw.split(",") if c.strip()] if only_raw else None
+        design_res = check_design(
+            target_dirs=target_dirs,
+            ignore_filter=ignore_filter,
+            root_dir=root,
+            design_cfg=cfg.get("design", {}),
+            only=only_cats,
+        )
+        if is_json:
+            json_output["design"] = design_res
+        elif output_format == "llm":
+            print("\n" + "=" * 70)
+            print(generate_llm_prompt({"design": design_res}))
+            print("=" * 70)
+        else:
+            metrics = design_res.get("metrics", {})
+            print(
+                f"   • 🎨 Design System & A11y Audit: {design_res['total_issues']} finding(s) "
+                f"across {design_res['flagged_files_count']} file(s) "
+                f"(Tokenization: {metrics.get('tokenization_rate', 100.0)}%)"
+            )
+            if metrics.get("tokens_files"):
+                print(f"   • 🧾 Tokens Files: {', '.join(metrics['tokens_files'])} ({metrics.get('defined_tokens_count', 0)} tokens)")
+            if verbose:
+                for path, issues in design_res["issues_by_file"].items():
+                    print(f"  📄 {path}")
+                    for issue in issues:
+                        print(f"     Line {issue['line_no']} [{issue['rule']}]: {issue['matched']} — {issue['message']}")
+                for pair in design_res["contrast"]["checked_pairs"]:
+                    if pair["status"] == "FAIL":
+                        req = "3.0:1" if pair.get("level") == "large" else "4.5:1"
+                        print(f"  ⚠️  Contrast FAIL [{pair['theme']}]: {pair['fg_token']} on {pair['bg_token']} = {pair['ratio']}:1 (< {req})")
+            print("\n💡 Tip: Run `devcheck design --format llm` for an AI Agent action prompt, or `--only colors|typography|contrast`.")
 
     # ── JSON OUTPUT ───────────────────────────────────────────────────────────
     if is_json:

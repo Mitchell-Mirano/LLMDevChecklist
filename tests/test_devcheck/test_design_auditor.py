@@ -1,4 +1,7 @@
+import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -156,6 +159,129 @@ class TestDesignAuditor(unittest.TestCase):
         self.assertIn("important-override", rules)
         self.assertIn("hardcoded-color", rules)
         self.assertEqual(res["metrics"]["duplicate_tokens"], 1)
+
+    def test_duplicate_tokens_exclude_explicit_var_aliases(self):
+        src = self.test_dir / "src"
+        src.mkdir(parents=True)
+        (src / "main.css").write_text(
+            ":root {\n"
+            "  --surface-2: #222226;\n"
+            "  --bubble-bot-bg: var(--surface-2);\n"
+            "  --success: #51c672;\n"
+            "  --viz-3: #51c672;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        res = check_design(target_dirs=["src"], root_dir=self.test_dir)
+        dup_issues = [
+            i for i in res["issues_by_file"].get("src/main.css", [])
+            if i["rule"] == "duplicate-color-token"
+        ]
+        # Only --viz-3 vs --success should be flagged, not --bubble-bot-bg alias
+        self.assertEqual(len(dup_issues), 1)
+        self.assertIn("--viz-3", dup_issues[0]["matched"])
+
+    def test_advanced_colors_typography_icons_and_exemptions(self):
+        src = self.test_dir / "src"
+        src.mkdir(parents=True)
+        (src / "main.css").write_text(
+            ":root {\n"
+            "  --fs-sm: 0.875rem;\n"
+            "  --text-1: #767676;\n"
+            "  --surface-0: #ffffff;\n"
+            "  --old-color: #123456;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        # Component with oklch, color-mix, literal fallback, data:image, font-size, deprecated token, wrong icon lib, large SVG
+        svg_lines = "\n".join(f'  <path d="M0 {i} H10" />' for i in range(25))
+        (src / "Bad.vue").write_text(
+            "<script setup>\n"
+            "import { Home } from 'lucide-vue-next'\n"
+            "</script>\n"
+            "<template>\n"
+            '  <svg viewBox="0 0 24 24">\n'
+            f"{svg_lines}\n"
+            "  </svg>\n"
+            "</template>\n"
+            "<style scoped>\n"
+            ".a {\n"
+            "  background-image: url(\"data:image/svg+xml,<svg fill='#ff0000'/>\");\n"
+            "  color: oklch(0.7 0.2 120);\n"
+            "  background: color-mix(in srgb, red 50%, blue);\n"
+            "  border-color: var(--missing, #ff00ff);\n"
+            "  outline-color: var(--old-color);\n"
+            "  font-size: 0.82rem;\n"
+            "  /* devcheck-ignore-next-line(design-typography) */\n"
+            "  font-size: 13px;\n"
+            "  /* devcheck-ignore-next-line(design-color) */\n"
+            "  color: #abcdef;\n"
+            "}\n"
+            ".hero { font-size: clamp(1rem, 2vw, 2rem); }\n"
+            ".ok { font-size: var(--fs-sm); }\n"
+            "</style>\n",
+            encoding="utf-8",
+        )
+
+        # Exempt files: one with exception: comment, one without
+        (src / "ExemptOk.vue").write_text("<!-- exception: brand logo -->\n<div style='color:#ff0000'></div>\n", encoding="utf-8")
+        (src / "ExemptNoReason.vue").write_text("<div style='color:#ff0000'></div>\n", encoding="utf-8")
+
+        res = check_design(
+            target_dirs=["src"],
+            root_dir=self.test_dir,
+            design_cfg={
+                "tokens_files": ["src/main.css"],
+                "icon_library": "@lucide/vue",
+                "deprecated_tokens": ["--old-color"],
+                "exempt_files": ["src/ExemptOk.vue", "src/ExemptNoReason.vue"],
+                "contrast_pairs": [["--text-1", "--surface-0", "large"]],
+            },
+        )
+
+        bad_issues = res["issues_by_file"]["src/Bad.vue"]
+        bad_rules = {i["rule"] for i in bad_issues}
+        self.assertIn("hardcoded-color", bad_rules)
+        self.assertIn("token-literal-fallback", bad_rules)
+        self.assertIn("deprecated-token", bad_rules)
+        self.assertIn("hardcoded-font-size", bad_rules)
+        self.assertIn("disallowed-icon-library", bad_rules)
+        self.assertIn("large-inline-svg", bad_rules)
+
+        # Suppressed #abcdef and 13px must not appear, data:image #ff0000 must not appear
+        self.assertFalse(any("#ff0000" in i["matched"] for i in bad_issues))
+        self.assertFalse(any("#abcdef" in i["matched"] for i in bad_issues))
+        self.assertFalse(any("13px" in i["matched"] for i in bad_issues))
+        # clamp() is allowed by default
+        self.assertFalse(any("clamp(" in i["matched"] for i in bad_issues))
+
+        # ExemptOk should have no issues; ExemptNoReason should warn about missing exception:
+        self.assertNotIn("src/ExemptOk.vue", res["issues_by_file"])
+        self.assertEqual(res["issues_by_file"]["src/ExemptNoReason.vue"][0]["rule"], "missing-exempt-reason")
+
+        # Contrast pair marked 'large' passes at ~4.54:1 (>= 3.0)
+        self.assertEqual(res["contrast"]["failures_count"], 0)
+        self.assertEqual(res["contrast"]["checked_pairs"][0]["level"], "large")
+
+    def test_cli_design_subcommand_only_filter(self):
+        src = self.test_dir / "src"
+        src.mkdir(parents=True)
+        (src / "main.css").write_text(":root { --fs-sm: 14px; }\n", encoding="utf-8")
+        (src / "App.vue").write_text(
+            "<style>\n.x { color: #123456; font-size: 13px; }\n</style>\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "devcheck", "design", "src", "--only", "typography", "--format", "json"],
+            capture_output=True,
+            text=True,
+            cwd=str(self.test_dir),
+        )
+        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+        data = json.loads(result.stdout)
+        rules = {i["rule"] for i in data["design"]["issues_by_file"]["src/App.vue"]}
+        self.assertEqual(rules, {"hardcoded-font-size"})
 
 
 if __name__ == "__main__":

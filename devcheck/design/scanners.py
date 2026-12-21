@@ -18,6 +18,9 @@ _HSL_RE = re.compile(
     r"(?:\s*[,/]\s*[\d.]+%?)?\s*\)",
     re.IGNORECASE,
 )
+_OKLCH_RE = re.compile(r"\boklch\([^)]*\)", re.IGNORECASE)
+_COLOR_MIX_RE = re.compile(r"\bcolor-mix\([^)]*\)", re.IGNORECASE)
+_DATA_IMAGE_RE = re.compile(r"""url\(\s*["']?data:image/[^)]*["']?\s*\)|data:image/[^\s"')]+""", re.IGNORECASE)
 _NAMED_COLOR_PROP_RE = re.compile(
     r"\b(?:color|background|background-color|border-color|outline-color|fill|stroke)\s*:\s*"
     r"(" + "|".join(re.escape(c) for c in NAMED_COLORS) + r")\b",
@@ -30,7 +33,35 @@ _HEX_CONTEXT_RE = re.compile(
 
 # CSS Variables
 _CSS_VAR_RE = re.compile(r"var\(\s*(--[\w-]+)(?:\s*,[^)]+)?\s*\)")
+_CSS_VAR_FALLBACK_RE = re.compile(
+    r"var\(\s*(--[\w-]+)\s*,\s*(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|hsla?\([^)]*\)|oklch\([^)]*\)|color-mix\([^)]*\)|"
+    + "|".join(re.escape(c) for c in NAMED_COLORS)
+    + r")\s*\)",
+    re.IGNORECASE,
+)
 _CSS_VAR_DECL_LINE_RE = re.compile(r"(?:^|[{;\s])--[\w-]+\s*:")
+
+# Typography
+_FONT_SIZE_RE = re.compile(r"\bfont-size\s*:\s*([^;}\"']+)", re.IGNORECASE)
+_HARDCODED_FONT_SIZE_VAL_RE = re.compile(r"\b\d*\.?\d+(?:px|rem|em|pt)\b", re.IGNORECASE)
+
+# Icon libraries
+_ICON_IMPORT_RE = re.compile(r"""(?:from|import)\s*["']([^"']+)["']""")
+_KNOWN_ICON_LIB_PREFIXES = (
+    "@lucide/",
+    "lucide-vue",
+    "lucide-react",
+    "@heroicons/",
+    "@fortawesome/",
+    "bootstrap-icons",
+    "remixicon",
+    "phosphor-vue",
+    "phosphor-react",
+    "@tabler/icons",
+    "react-icons",
+    "vue-material-design-icons",
+    "@mdi/",
+)
 
 # Unicode emojis & pseudo-icons (including variation selector U+FE0F)
 _EMOJI_RE = re.compile(
@@ -122,6 +153,11 @@ def scan_design_file(
     rules_cfg: Dict[str, bool],
     allowed_unicode: Set[str],
     max_z_index: int = 100,
+    deprecated_tokens: Optional[Set[str]] = None,
+    typography_token_prefix: str = "--fs-",
+    allow_clamp: bool = True,
+    icon_library: str = "",
+    max_svg_lines: int = 20,
 ) -> dict:
     """Scan a single frontend file for design system, icon, CSS hygiene, and a11y issues."""
     try:
@@ -134,6 +170,8 @@ def scan_design_file(
     ext = filepath.suffix.lower()
     is_template = ext in _TEMPLATE_EXTS
     is_style = ext in _STYLE_EXTS
+    deprecated = deprecated_tokens or set()
+    expected_icon_lib = icon_library.strip()
 
     issues: List[dict] = []
     css_vars_used = 0
@@ -143,6 +181,7 @@ def scan_design_file(
 
     in_css_comment = False
     in_html_comment = False
+    svg_start_line: Optional[int] = None
 
     for line_no, raw_line in enumerate(lines, start=1):
         line, in_css_comment, in_html_comment = _strip_comments_for_line(
@@ -151,11 +190,16 @@ def scan_design_file(
         if not line.strip():
             continue
 
-        # Track CSS var() usage & check undefined tokens
+        # Track CSS var() usage, undefined tokens, deprecated tokens & literal fallbacks
         for var_m in _CSS_VAR_RE.finditer(line):
             var_name = var_m.group(1)
             css_vars_used += 1
-            if (
+            if rules_cfg.get("deprecated_tokens", True) and deprecated and var_name in deprecated:
+                _add_issue(
+                    issues, suppressions, line_no, "deprecated-token", var_name,
+                    f"CSS variable `{var_name}` is deprecated; migrate to a current design token."
+                )
+            elif (
                 rules_cfg.get("undefined_tokens", True)
                 and defined_tokens
                 and var_name not in defined_tokens
@@ -166,30 +210,52 @@ def scan_design_file(
                 ):
                     undefined_tokens += 1
 
+        if rules_cfg.get("token_fallback", True):
+            for fb_m in _CSS_VAR_FALLBACK_RE.finditer(line):
+                _add_issue(
+                    issues, suppressions, line_no, "token-literal-fallback", fb_m.group(0),
+                    f"Literal color fallback `{fb_m.group(2)}` in `var({fb_m.group(1)}, ...)`; remove it to avoid masking missing tokens."
+                )
+
         is_token_decl = is_token_file and bool(_CSS_VAR_DECL_LINE_RE.search(line))
+        color_scan_line = _DATA_IMAGE_RE.sub("", line)
 
         # Hardcoded colors (allowed only in CSS custom property declarations inside token files)
         if not is_token_decl and rules_cfg.get("hardcoded_colors", True):
-            if _HEX_CONTEXT_RE.search(line):
-                for m in _HEX_RE.finditer(line):
+            # Remove var(--x, fallback) spans already handled by token-literal-fallback
+            clean_color_line = _CSS_VAR_FALLBACK_RE.sub("", color_scan_line)
+            if _HEX_CONTEXT_RE.search(clean_color_line):
+                for m in _HEX_RE.finditer(clean_color_line):
                     if _add_issue(
                         issues, suppressions, line_no, "hardcoded-color", m.group(0).lower(),
                         f"Hardcoded hex color `{m.group(0)}`; use a CSS token `var(--*)` from main.css."
                     ):
                         hardcoded_colors += 1
-            for pattern in (_RGB_RE, _HSL_RE):
-                for m in pattern.finditer(line):
+            for pattern in (_RGB_RE, _HSL_RE, _OKLCH_RE, _COLOR_MIX_RE):
+                for m in pattern.finditer(clean_color_line):
                     if _add_issue(
                         issues, suppressions, line_no, "hardcoded-color", m.group(0).lower(),
                         f"Hardcoded color `{m.group(0)}`; use a CSS token `var(--*)` from main.css."
                     ):
                         hardcoded_colors += 1
-            for m in _NAMED_COLOR_PROP_RE.finditer(line):
+            for m in _NAMED_COLOR_PROP_RE.finditer(clean_color_line):
                 if _add_issue(
                     issues, suppressions, line_no, "hardcoded-color", m.group(1).lower(),
                     f"Named CSS color `{m.group(1)}`; use a CSS token `var(--*)` from main.css."
                 ):
                     hardcoded_colors += 1
+
+        # Disallowed icon library check
+        if expected_icon_lib and rules_cfg.get("icon_library", True):
+            for imp_m in _ICON_IMPORT_RE.finditer(line):
+                pkg = imp_m.group(1)
+                if pkg == expected_icon_lib or pkg.startswith(expected_icon_lib + "/"):
+                    continue
+                if any(pkg == p or pkg.startswith(p) for p in _KNOWN_ICON_LIB_PREFIXES):
+                    _add_issue(
+                        issues, suppressions, line_no, "disallowed-icon-library", pkg,
+                        f"Icon import from `{pkg}` does not match configured `icon_library` (`{expected_icon_lib}`)."
+                    )
 
         # Unicode emojis / pseudo-icons
         if rules_cfg.get("unicode_icons", True):
@@ -203,15 +269,29 @@ def scan_design_file(
                 ):
                     unicode_icons += 1
 
-        # SVG viewBox check
-        if is_template and rules_cfg.get("svg_viewbox", True):
-            for m in _SVG_OPEN_RE.finditer(line):
-                attrs = m.group(1)
-                if "viewbox" not in attrs.lower():
-                    _add_issue(
-                        issues, suppressions, line_no, "svg-missing-viewbox", "<svg>",
-                        "Inline `<svg>` is missing a `viewBox` attribute."
-                    )
+        # SVG viewBox & large inline SVG check
+        if is_template:
+            if rules_cfg.get("svg_viewbox", True):
+                for m in _SVG_OPEN_RE.finditer(line):
+                    attrs = m.group(1)
+                    if "viewbox" not in attrs.lower():
+                        _add_issue(
+                            issues, suppressions, line_no, "svg-missing-viewbox", "<svg>",
+                            "Inline `<svg>` is missing a `viewBox` attribute."
+                        )
+            if rules_cfg.get("large_inline_svg", True):
+                if svg_start_line is None and _SVG_OPEN_RE.search(line):
+                    if "</svg>" not in line.lower():
+                        svg_start_line = line_no
+                elif svg_start_line is not None and "</svg>" in line.lower():
+                    svg_lines = line_no - svg_start_line + 1
+                    if svg_lines > max_svg_lines:
+                        _add_issue(
+                            issues, suppressions, svg_start_line, "large-inline-svg",
+                            f"<svg> ({svg_lines} lines)",
+                            f"Inline `<svg>` spans {svg_lines} lines (> {max_svg_lines}); use `{expected_icon_lib or 'icon library'}` or an asset file."
+                        )
+                    svg_start_line = None
 
         # Inline styles in templates
         if is_template and rules_cfg.get("inline_styles", True):
@@ -228,7 +308,7 @@ def scan_design_file(
                 "Avoid `!important`; fix selector specificity or token hierarchy instead."
             )
 
-        # Hardcoded font-family & magic z-index (allowed only in token declarations)
+        # Hardcoded font-family, font-size & magic z-index (allowed only in token declarations)
         if is_style and not is_token_decl:
             if rules_cfg.get("hardcoded_font", True):
                 fm = _FONT_FAMILY_RE.search(line)
@@ -237,6 +317,18 @@ def scan_design_file(
                         issues, suppressions, line_no, "hardcoded-font", fm.group(0)[:60],
                         "Hardcoded `font-family`; use a typography token `var(--font-*)`."
                     )
+            if rules_cfg.get("font_size", True):
+                fsm = _FONT_SIZE_RE.search(line)
+                if fsm:
+                    val = fsm.group(1).strip()
+                    val_lower = val.lower()
+                    is_token_val = f"var({typography_token_prefix.lower()}" in val_lower or val_lower in ("inherit", "initial", "unset")
+                    is_allowed_clamp = allow_clamp and val_lower.startswith("clamp(")
+                    if not is_token_val and not is_allowed_clamp and _HARDCODED_FONT_SIZE_VAL_RE.search(val):
+                        _add_issue(
+                            issues, suppressions, line_no, "hardcoded-font-size", f"font-size: {val[:40]}",
+                            f"Hardcoded `font-size: {val}`; use a typography token `var({typography_token_prefix}*)`."
+                        )
             if rules_cfg.get("z_index_magic", True):
                 zm = _Z_INDEX_RE.search(line)
                 if zm and int(zm.group(1)) > max_z_index:

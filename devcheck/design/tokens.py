@@ -180,7 +180,10 @@ def find_duplicate_color_tokens(token_paths: List[Path], root_dir: Path) -> Dict
 
     for theme_name, theme_tokens in themes.items():
         color_groups: Dict[Tuple[int, int, int, float], List[str]] = {}
-        for var_name in theme_tokens:
+        for var_name, raw_val in theme_tokens.items():
+            # Exclude explicit semantic aliases (e.g. --bubble-bot-bg: var(--surface-2))
+            if _VAR_REF_RE.fullmatch(raw_val.strip()):
+                continue
             resolved = resolve_token_value(var_name, theme_tokens, default_tokens)
             if not resolved:
                 continue

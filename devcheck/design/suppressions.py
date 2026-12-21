@@ -13,10 +13,21 @@ _IGNORE_LINE_RE = re.compile(
 )
 
 
+_RULE_ALIASES = {
+    "design-color": "hardcoded-color",
+    "design-typography": "hardcoded-font-size",
+}
+
+
 def _parse_rule_set(raw: Optional[str]) -> Optional[Set[str]]:
     if not raw:
         return None
-    rules = {r.strip().lower() for r in raw.split(",") if r.strip()}
+    rules = set()
+    for r in raw.split(","):
+        cleaned = r.strip().lower()
+        if not cleaned:
+            continue
+        rules.add(_RULE_ALIASES.get(cleaned, cleaned))
     return rules or None
 
 
