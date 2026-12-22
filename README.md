@@ -1,219 +1,156 @@
 # 🛠️ LLM Dev Checklist & Code Quality Suite
 
-A modular, lightweight Python library and CLI tool designed for auditing and cleaning AI-generated code, ensuring high code quality standards in Python and Vue.js/TypeScript projects.
+A modular, zero-heavy-dependency Python library and CLI tool for auditing and cleaning AI/LLM-generated code across **Python**, **Vue.js**, **React**, **TypeScript/JavaScript**, **Tailwind CSS**, and **LaTeX Thesis** projects.
 
 ---
 
-## 📥 Installation from GitHub
+## 📥 Installation
 
 ```bash
-# Using pip
+# Using uv / pip from GitHub
 pip install git+https://github.com/Mitchell-Mirano/LLMDevChecklist.git
 
-# Using pipx (global CLI tool)
+# Or as a global CLI tool with pipx
 pipx install git+https://github.com/Mitchell-Mirano/LLMDevChecklist.git
 ```
 
-After installation, the primary CLI commands `devcheck` and `tesischeck` are available:
+Available CLI commands:
 ```bash
-devcheck --help        # Code quality & import cleanup suite (aliases: checklist, llm-dev-checklist)
-tesischeck --help      # UNMSM LaTeX thesis manuscript validator (alias: thesis-checker)
+devcheck --help        # Code quality, design system & dead-code suite
+tesischeck --help      # UNMSM LaTeX thesis manuscript validator
+```
+
+---
+
+## 🏗️ Architecture
+
+```text
+devcheck/
+├── core/                  # Shared infrastructure (config, discovery, findings, graph, reporters)
+├── frameworks/
+│   ├── web/               # Vue, React (.tsx/.jsx), TS/JS import cleaner & dead-code graph
+│   └── python/            # AST import consolidator, inline import & dead-code detector
+├── design/                # Colors, WCAG contrast, typography, borders, inventory, icons, a11y
+├── check_code_language.py # English naming & comments auditor (Python + Web)
+├── check_hardcoded.py     # Secrets, IPs & absolute paths auditor (Python + Web)
+├── verify_docs.py         # Fully configurable docs-vs-code alignment auditor
+└── cli.py                 # CLI entrypoint
 ```
 
 ---
 
 ## 🚀 Features
 
-- **TOML Configuration (`checklist.toml` / `pyproject.toml`)**: Flexible, per-project rules.
-- **Smart Project Detection (`devcheck init`)**: Auto-detects `src/`, `backend/`, `app/`, `frontend/` etc. and pre-configures `target_dirs`.
-- **`.gitignore` Parsing**: Automatically respects `.gitignore` rules.
-- **Python Import Cleaner (`clean_py_imports`)**: Consolidates duplicate top-level imports and purges unused references.
-- **Vue / TS / JS Import Cleaner (`clean_vue_imports`)**: Merges duplicate imports in `.vue` `<script>` blocks, `.ts`, and `.js` files.
-- **Inline Import Detection**: Flags `import` statements inside functions/methods as PEP 8 audit warnings.
-- **English Language Compliance (`check_code_language`)**: Detects Spanish symbols, functions, variable names, and comments.
-- **Secrets & Hardcoded Audit (`check_hardcoded`)**: Identifies absolute paths, IP addresses, secret keys, and JWT tokens.
-- **Documentation Coverage Auditor (`verify_docs`)**: Audits modules, environment variables, and database schemas against documentation.
-- **Multiple Output Formats**: `text` (terminal), `json` (CI/CD pipelines), `llm` (Markdown action prompts for AI Agents).
-- **LaTeX Thesis Checker (`tesischeck`)**: Validates UNMSM thesis manuscript structure, consistency, equation environments, hardcoded tables, citations, and labels.
+- **Configurable via `checklist.toml` / `pyproject.toml`**: Zero hardcoded project-specific values.
+- **Smart Stack Auto-Detection (`devcheck init`)**: Detects `target_dirs`, design token files, `vue`/`react`/`svelte`, `tailwindcss`, `icon_library`, and `python`/`node` from `package.json` and `pyproject.toml`.
+- **Web Import Cleaner (`clean_web_imports`)**: Consolidates duplicate imports and reports unused symbols in `.vue`, `.ts`, `.js`, `.tsx`, `.jsx`, `.mjs`, `.cjs`. Supports `import type`, `import * as`, multiline imports, and preserves side-effect imports.
+- **Python Import Cleaner (`clean_py_imports`)**: Consolidates top-level imports and flags inline imports inside functions/methods/classes (ignoring `if TYPE_CHECKING:` blocks).
+- **Design System & A11y Auditor (`check_design`)**:
+  - **Colors & WCAG 2.1 Contrast**: Tokenization rate, duplicate/deprecated/undefined tokens, literal fallbacks, alpha-composited contrast ratios (`AA`, `AA Large`, `AAA`).
+  - **Typography & Borders**: `font-family`, `font-size`, `font-weight`, `border`, `border-radius`, and `z-index` (CSS/SCSS/Vue + React `style={{...}}` camelCase + Tailwind arbitrary classes).
+  - **Consolidated Inventory (`--inventory`)**: Single report of all unique colors, font families, font sizes, font weights, borders, and border radii used across the project.
+  - **Icons & Basic A11y**: Unicode emojis, icon library enforcement, SVG `viewBox`, large inline SVGs, `<img>` alt, non-semantic clickable elements, icon-only button labels.
+- **Dead Code Warnings (`--dead-code`)**:
+  - **Frontend**: Unreferenced components/modules via import graph (resolves relative paths, barrel `index.*`, dynamic `import()`, and `tsconfig.json` aliases).
+  - **Backend**: Unimported Python modules and unused top-level functions/classes (with framework decorator and entry-point allowlists).
+- **Output Formats**: `text` (terminal), `json` (CI/CD), `llm` (actionable Markdown prompt for AI agents).
 
 ---
 
-## ⚙️ Project Setup & Configuration
-
-Initialize a `checklist.toml` in any target project (auto-detects project structure):
+## ⚙️ Configuration (`checklist.toml`)
 
 ```bash
 devcheck init
 ```
 
-Example output:
-```
-✨ Created configuration file at: /path/to/project/checklist.toml
-   Auto-detected target directories: ['backend', 'frontend/src', 'scripts']
-```
-
-Example `checklist.toml`:
-
 ```toml
 [checklist]
 use_gitignore = true
 target_dirs = ["backend", "frontend/src", "scripts"]
-exclude_dirs = [".git", ".venv", "venv", "node_modules", "dist", "site", "__pycache__", "mongo-data"]
-exclude_files = ["vite.config.js"]
+exclude_dirs = [".git", ".venv", "venv", "node_modules", "dist", "site", "__pycache__", "build", ".next"]
+exclude_files = ["vite.config.js", "vite.config.ts"]
 
-[checklist.auto_fixers]
-py_imports = true
-vue_imports = true
+[checklist.frameworks]
+frontend = "auto"   # auto | vue | react | svelte | none
+backend = "auto"    # auto | python | node | none
+tailwind = "auto"   # auto | true | false
 
-[checklist.auditors]
-language = true
-hardcoded = true
-docs = true
+[checklist.design]
+tokens_files = []
+extensions = [".vue", ".css", ".scss", ".ts", ".js", ".tsx", ".jsx", ".svelte", ".html"]
+min_contrast_aa = 4.5
+max_z_index = 100
+typography_token_prefix = "--fs-"
+font_weight_token_prefix = "--fw-"
+allowed_font_weights = []
+border_token_prefix = "--border-"
+radius_token_prefix = "--radius-"
+icon_library = ""
+tailwind = "auto"
 
-[checklist.language]
-strict_english = true
-custom_allowed_words = ["gptw", "nps", "rut"]
+[checklist.dead_code]
+enabled = false
+severity = "warning"
+check_unreferenced_components = true
+check_unimported_scripts = true
+check_unused_functions = true
+entry_points = []
+exclude_decorators = []
 
-[checklist.hardcoded]
-allow_localhost = true
+[checklist.docs]
+docs_dirs = ["docs"]
+backend_dirs = ["backend/app", "backend", "app"]
+frontend_dirs = ["frontend/src", "src"]
+excluded_files = []
+env_ignore = []
+collections = []
 ```
 
 ---
 
-## 💻 CLI Commands & Examples (`devcheck`)
+## 💻 CLI Commands (`devcheck`)
 
-### Setup
 ```bash
-devcheck init                        # Create checklist.toml with auto-detected dirs
-```
+# Setup
+devcheck init                                  # Create checklist.toml with auto-detected stack
 
-### Auto-Fixers (Import Cleaners)
-```bash
-devcheck fix                         # Run import cleaners (modifies files on disk)
-devcheck fix --dry-run               # Preview without modifying any files
-devcheck fix -v                      # Verbose: show modified file list
-devcheck fix backend/ app/           # Target specific directories
-```
+# Auto-Fixers (Import Cleaners)
+devcheck fix                                   # Clean Python & Vue/React/TS/JS imports
+devcheck fix --dry-run -v                      # Preview changes and list unused imports
 
-### Diagnostic Audits
-```bash
-devcheck audit                       # Terminal summary of all audit findings
-devcheck audit -v                    # Verbose: line-by-line detail
-devcheck audit --format llm          # Markdown action prompt for AI Agents
-devcheck audit --format json         # JSON output for CI/CD pipelines
-devcheck audit --llm                 # Shortcut for --format llm
-devcheck audit backend/ frontend/    # Target specific directories
-```
+# Diagnostic Audits
+devcheck audit                                 # Summary of all auditors
+devcheck audit --dead-code -v                  # Include dead-code warnings (detailed)
+devcheck audit --format llm                    # Markdown action prompt for AI agents
+devcheck audit --format json                   # JSON output for CI/CD
 
-### Combined (Fixers + Audit)
-```bash
-devcheck run                         # Run fixers, then audit summary
-devcheck run --format llm            # Run fixers, then LLM action prompt
-devcheck run --format json           # Full JSON output (fixers + audit)
-devcheck run --dry-run -v            # Preview fixers, then verbose audit
+# Design System Audit & Inventory
+devcheck design --inventory                    # Full audit + colors/fonts/weights/borders inventory
+devcheck design --only colors,typography       # Run subset of rules
+devcheck design --only borders --inventory     # Focus on borders + full inventory
+devcheck design --format llm                   # LLM-ready design cleanup prompt
+
+# Combined (Fixers + Audit)
+devcheck run --dead-code --format llm          # Fix imports, then run full audit for AI agents
 ```
 
 ---
 
 ## 📝 Thesis Checker (`tesischeck`)
 
-A separate validation suite for LaTeX thesis manuscripts, designed to enforce UNMSM (Universidad Nacional Mayor de San Marcos) thesis guidelines.
-
-### CLI Usage
+A separate validation suite for LaTeX thesis manuscripts enforcing UNMSM guidelines:
 
 ```bash
-# Validate a LaTeX thesis project
 tesischeck --target /path/to/latex/project
-
-# JSON output for CI/CD
 tesischeck --target /path/to/latex/project --format json
-
-# Via Python module
-python -m thesis_checker --target /path/to/latex/project
-```
-
-### Available Rules
-
-| Rule | Description |
-|------|-------------|
-| `FileExistenceRule` | Verifies all required files exist (`tesis.tex`, chapters, bibliography) |
-| `SectionHierarchyRule` | Validates exact section titles and ordering per chapter |
-| `RegexConstraintRule` | Checks for forbidden or required patterns in files |
-| `ItemCountConsistencyRule` | Ensures objectives, problems, and hypotheses counts match |
-| `NoHardcodedTablesRule` | Tables must be imported via `\input{}`, not hardcoded |
-| `CiteVerificationRule` | Every `\cite{}` key must exist in the `.bib` file |
-| `OrphanLabelRule` | Every `\label{}` must have a corresponding `\ref{}` |
-| `EquationEnvironmentRule` | Prohibits unnumbered equations (`$$`, `equation*`) |
-| `LiteraturePDFNamingRule` | PDF filenames must match citation keys in `.bib` |
-
-### UNMSM Thesis Structure Expected
-
-```
-project/
-├── tesis.tex
-├── bibliografia.bib
-└── chapters/
-    ├── 01_problema_investigacion.tex
-    ├── 02_revision_literatura.tex
-    ├── 03_hipotesis_variables.tex
-    ├── 04_materiales_metodos.tex
-    ├── 05_resultados.tex
-    ├── 06_conclusiones.tex
-    └── 07_anexos.tex
-```
-
-### Programmatic Usage
-
-```python
-from thesis_checker import ValidatorRunner, get_unmsm_rules
-
-runner = ValidatorRunner("/path/to/latex/project")
-for rule in get_unmsm_rules():
-    runner.add_rule(rule)
-
-results = runner.run(output_format="json")  # or "text"
-print(f"Passed: {results['passed']}/{results['total_rules']}")
-```
-
-### Custom Rules
-
-Extend `BaseRule` to create your own institutional rules:
-
-```python
-from thesis_checker import BaseRule, ValidationContext, RuleResult
-
-class CustomRule(BaseRule):
-    @property
-    def name(self):
-        return "CustomRule"
-
-    @property
-    def description(self):
-        return "My custom validation rule."
-
-    def validate(self, context: ValidationContext) -> RuleResult:
-        result = RuleResult(RuleResult.PASS)
-        content = context.get_file_content("tesis.tex")
-        if "keyword" not in content:
-            result.add_error("Missing required keyword in tesis.tex")
-        return result
 ```
 
 ---
 
-## 🧪 Centralized Test Suite
-
-The project includes a centralized test suite differentiated per module:
+## 🧪 Tests
 
 ```bash
-# Run all tests (devcheck + tesischeck)
-python3 -m unittest discover tests -v
-
-# Run only devcheck tests
-python3 -m unittest discover tests/test_devcheck -v
-
-# Run only tesischeck tests
-python3 -m unittest discover tests/test_tesischeck -v
+uv run python -m unittest discover tests -v
+uv run python -m unittest discover tests/test_devcheck -v
+uv run python -m unittest discover tests/test_tesischeck -v
 ```
-
-

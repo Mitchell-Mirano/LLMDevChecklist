@@ -1,14 +1,19 @@
-# 🛠️ Checklist Configuration (checklist.toml)
+# Checklist Configuration (checklist.toml)
 
 [checklist]
 use_gitignore = true
-target_dirs = ["backend", "frontend/src", "scripts"]
-exclude_dirs = [".git", ".venv", "venv", "node_modules", "dist", "site", "__pycache__", "mongo-data"]
-exclude_files = ["vite.config.js"]
+target_dirs = ["devcheck", "tesischeck"]
+exclude_dirs = [".git", ".venv", "venv", "node_modules", "dist", "site", "__pycache__", "build", ".next"]
+exclude_files = ["vite.config.js", "vite.config.ts"]
+
+[checklist.frameworks]
+frontend = "auto"
+backend = "python"
+tailwind = "auto"
 
 [checklist.auto_fixers]
 py_imports = true
-vue_imports = true
+web_imports = true
 
 [checklist.auditors]
 language = true
@@ -18,14 +23,38 @@ design = true
 
 [checklist.language]
 strict_english = true
-custom_allowed_words = ["gptw", "nps", "rut"]
+custom_allowed_words = []
 
 [checklist.hardcoded]
 allow_localhost = true
+allowlist_patterns = []
+
+[checklist.docs]
+docs_dirs = ["docs"]
+backend_dirs = ["devcheck"]
+frontend_dirs = []
+excluded_files = []
+env_ignore = []
+collections = []
 
 [checklist.design]
 tokens_files = []
-extensions = [".vue", ".css", ".scss", ".tsx", ".jsx", ".svelte", ".html"]
+extensions = [".vue", ".css", ".scss", ".ts", ".js", ".tsx", ".jsx", ".svelte", ".html"]
 min_contrast_aa = 4.5
 max_z_index = 100
+typography_token_prefix = "--fs-"
+font_weight_token_prefix = "--fw-"
+allowed_font_weights = []
+border_token_prefix = "--border-"
+radius_token_prefix = "--radius-"
 icon_library = ""
+tailwind = "auto"
+
+[checklist.dead_code]
+enabled = false
+severity = "warning"
+check_unreferenced_components = true
+check_unimported_scripts = true
+check_unused_functions = true
+entry_points = []
+exclude_decorators = []
