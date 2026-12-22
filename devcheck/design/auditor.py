@@ -4,7 +4,9 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from ..gitignore import GitIgnoreFilter
+from ..core.discovery import WEB_ALL_EXTS
 from .contrast import contrast_ratio, evaluate_contrast
+from .inventory import build_design_inventory
 from .scanners import scan_design_file
 from .tokens import (
     discover_tokens_files,
@@ -14,7 +16,7 @@ from .tokens import (
     resolve_token_value,
 )
 
-DEFAULT_EXTENSIONS = (".vue", ".css", ".scss", ".ts", ".js", ".tsx", ".jsx", ".svelte", ".html")
+DEFAULT_EXTENSIONS = WEB_ALL_EXTS
 
 DEFAULT_RULES = {
     "hardcoded_colors": True,
@@ -31,13 +33,18 @@ DEFAULT_RULES = {
     "important": True,
     "hardcoded_font": True,
     "font_size": True,
+    "font_weight": True,
+    "hardcoded_border": True,
+    "hardcoded_border_radius": True,
     "z_index_magic": True,
     "a11y_basic": True,
+    "tailwind_arbitrary": True,
 }
 
 _ONLY_CATEGORY_MAP = {
-    "colors": {"hardcoded_colors", "token_fallback", "deprecated_tokens", "undefined_tokens", "duplicate_tokens"},
-    "typography": {"hardcoded_font", "font_size"},
+    "colors": {"hardcoded_colors", "token_fallback", "deprecated_tokens", "undefined_tokens", "duplicate_tokens", "tailwind_arbitrary"},
+    "typography": {"hardcoded_font", "font_size", "font_weight"},
+    "borders": {"hardcoded_border", "hardcoded_border_radius"},
     "contrast": {"contrast"},
     "icons": {"unicode_icons", "icon_library", "svg_viewbox", "large_inline_svg"},
     "a11y": {"a11y_basic"},
@@ -141,6 +148,7 @@ def check_design(
     root_dir: Optional[Path] = None,
     design_cfg: Optional[Dict[str, Any]] = None,
     only: Optional[List[str]] = None,
+    include_inventory: bool = False,
 ) -> dict:
     """Audit frontend files for design token compliance, WCAG contrast, SVG icons, and a11y."""
     root = (root_dir or Path.cwd()).resolve()
@@ -165,8 +173,14 @@ def check_design(
     require_exempt_reason = bool(cfg.get("require_exempt_reason", True))
     deprecated_tokens: Set[str] = set(cfg.get("deprecated_tokens", []))
     typography_token_prefix = str(cfg.get("typography_token_prefix", "--fs-"))
+    font_weight_token_prefix = str(cfg.get("font_weight_token_prefix", "--fw-"))
+    allowed_font_weights: Set[str] = {str(w) for w in cfg.get("allowed_font_weights", [])}
+    border_token_prefix = str(cfg.get("border_token_prefix", "--border-"))
+    radius_token_prefix = str(cfg.get("radius_token_prefix", "--radius-"))
     allow_clamp = bool(cfg.get("allow_clamp", True))
     icon_library = str(cfg.get("icon_library", ""))
+    tailwind_cfg = cfg.get("tailwind", False)
+    tailwind_enabled = tailwind_cfg if isinstance(tailwind_cfg, bool) else str(tailwind_cfg).strip().lower() == "true"
 
     if not target_dirs:
         candidates = [root / "frontend" / "src", root / "src", root / "app"]
@@ -239,9 +253,14 @@ def check_design(
                 max_z_index=max_z_index,
                 deprecated_tokens=deprecated_tokens,
                 typography_token_prefix=typography_token_prefix,
+                font_weight_token_prefix=font_weight_token_prefix,
+                allowed_font_weights=allowed_font_weights,
+                border_token_prefix=border_token_prefix,
+                radius_token_prefix=radius_token_prefix,
                 allow_clamp=allow_clamp,
                 icon_library=icon_library,
                 max_svg_lines=max_svg_lines,
+                tailwind_enabled=tailwind_enabled,
             )
 
             total_css_vars += res["css_vars_used"]
@@ -268,7 +287,7 @@ def check_design(
         str(p.relative_to(root) if root in p.parents else p) for p in token_paths
     ]
 
-    return {
+    result = {
         "total_files": total_files,
         "flagged_files_count": len(issues_by_file),
         "total_issues": total_issues,
@@ -285,3 +304,6 @@ def check_design(
         },
         "contrast": contrast_res,
     }
+    if include_inventory:
+        result["inventory"] = build_design_inventory(sorted(scanned_paths), root, token_path_set)
+    return result

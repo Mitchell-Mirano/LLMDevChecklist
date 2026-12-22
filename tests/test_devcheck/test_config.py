@@ -2,8 +2,7 @@ import unittest
 import tempfile
 import shutil
 from pathlib import Path
-from devcheck import load_config, init_config_file
-from devcheck.config import detect_target_dirs
+from devcheck import load_config, init_config_file, detect_target_dirs, detect_project_stack
 
 
 class TestDevcheckConfig(unittest.TestCase):
@@ -39,6 +38,17 @@ class TestDevcheckConfig(unittest.TestCase):
         init_config_file(self.test_dir)
         content = (self.test_dir / "checklist.toml").read_text()
         self.assertIn('"app"', content)
+
+    def test_detect_react_tailwind_stack(self):
+        """detect_project_stack should detect React, Tailwind, and icon library from package.json."""
+        (self.test_dir / "package.json").write_text(
+            '{"dependencies": {"react": "^18.0.0", "lucide-react": "^0.400.0"}, "devDependencies": {"tailwindcss": "^3.4.0"}}',
+            encoding="utf-8",
+        )
+        stack = detect_project_stack(self.test_dir)
+        self.assertEqual(stack["frontend"], "react")
+        self.assertTrue(stack["tailwind"])
+        self.assertEqual(stack["icon_library"], "lucide-react")
 
 
 if __name__ == "__main__":

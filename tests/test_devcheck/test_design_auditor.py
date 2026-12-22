@@ -283,6 +283,117 @@ class TestDesignAuditor(unittest.TestCase):
         rules = {i["rule"] for i in data["design"]["issues_by_file"]["src/App.vue"]}
         self.assertEqual(rules, {"hardcoded-font-size"})
 
+    def test_react_jsx_inline_style_and_tailwind_arbitrary(self):
+        src = self.test_dir / "src"
+        src.mkdir(parents=True)
+        (src / "globals.css").write_text(":root { --primary: #2563eb; }\n", encoding="utf-8")
+        comp = src / "Button.tsx"
+        comp.write_text(
+            "export function Button() {\n"
+            "  {/* comment with #123456 should be ignored */}\n"
+            "  return (\n"
+            "    <button\n"
+            "      style={{ color: '#ff0000', fontSize: '13px', fontFamily: 'Arial', zIndex: 9999 }}\n"
+            "      className=\"bg-[#00ff00] text-[15px] z-[500]\"\n"
+            "    >\n"
+            "      Click\n"
+            "    </button>\n"
+            "  )\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        res = check_design(
+            target_dirs=["src"],
+            root_dir=self.test_dir,
+            design_cfg={"tokens_files": ["src/globals.css"], "tailwind": True},
+        )
+        rules = {i["rule"] for i in res["issues_by_file"]["src/Button.tsx"]}
+        self.assertIn("inline-style", rules)
+        self.assertIn("hardcoded-color", rules)
+        self.assertIn("hardcoded-font-size", rules)
+        self.assertIn("hardcoded-font", rules)
+        self.assertIn("magic-z-index", rules)
+        self.assertIn("tailwind-arbitrary-color", rules)
+        self.assertIn("tailwind-arbitrary-font-size", rules)
+        self.assertFalse(any("#123456" in i["matched"] for i in res["issues_by_file"]["src/Button.tsx"]))
+
+    def test_font_weight_borders_and_inventory(self):
+        src = self.test_dir / "src"
+        src.mkdir(parents=True)
+        (src / "tokens.css").write_text(
+            ":root {\n"
+            "  --fw-bold: 700;\n"
+            "  --border-subtle: 1px solid #e2e8f0;\n"
+            "  --radius-md: 8px;\n"
+            "  --primary: #2563eb;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        (src / "Card.vue").write_text(
+            "<style scoped>\n"
+            ".card {\n"
+            "  font-family: Inter, sans-serif;\n"
+            "  font-size: 14px;\n"
+            "  font-weight: 600;\n"
+            "  border: 1px solid #ccc;\n"
+            "  border-radius: 6px;\n"
+            "  color: var(--primary);\n"
+            "}\n"
+            ".ok {\n"
+            "  font-weight: var(--fw-bold);\n"
+            "  border: var(--border-subtle);\n"
+            "  border-radius: var(--radius-md);\n"
+            "}\n"
+            "</style>\n",
+            encoding="utf-8",
+        )
+        (src / "Panel.tsx").write_text(
+            "export function Panel() {\n"
+            "  return <div style={{ fontWeight: 700, border: '2px solid #111', borderRadius: '4px' }} className=\"font-[500] rounded-[10px]\" />\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        res = check_design(
+            target_dirs=["src"],
+            root_dir=self.test_dir,
+            design_cfg={"tokens_files": ["src/tokens.css"], "tailwind": True},
+            include_inventory=True,
+        )
+        vue_rules = {i["rule"] for i in res["issues_by_file"]["src/Card.vue"]}
+        self.assertIn("hardcoded-font-weight", vue_rules)
+        self.assertIn("hardcoded-border", vue_rules)
+        self.assertIn("hardcoded-border-radius", vue_rules)
+
+        tsx_rules = {i["rule"] for i in res["issues_by_file"]["src/Panel.tsx"]}
+        self.assertIn("hardcoded-font-weight", tsx_rules)
+        self.assertIn("hardcoded-border", tsx_rules)
+        self.assertIn("hardcoded-border-radius", tsx_rules)
+        self.assertIn("tailwind-arbitrary-font-weight", tsx_rules)
+        self.assertIn("tailwind-arbitrary-radius", tsx_rules)
+
+        inv = res["inventory"]
+        self.assertTrue(any(i["value"] == "600" for i in inv["typography"]["font_weights"]))
+        self.assertTrue(any(i["value"] == "var(--fw-bold)" and i["is_token"] for i in inv["typography"]["font_weights"]))
+        self.assertTrue(any(i["value"] == "1px solid #ccc" for i in inv["borders"]["borders"]))
+        self.assertTrue(any(i["value"] == "6px" for i in inv["borders"]["border_radii"]))
+
+    def test_cli_design_inventory_and_borders_filter(self):
+        src = self.test_dir / "src"
+        src.mkdir(parents=True)
+        (src / "Box.css").write_text(".box { border: 1px solid #000; border-radius: 5px; font-weight: bold; }\n", encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-m", "devcheck", "design", "src", "--only", "borders", "--inventory", "--format", "json"],
+            capture_output=True,
+            text=True,
+            cwd=str(self.test_dir),
+        )
+        self.assertEqual(result.returncode, 0, f"stderr: {result.stderr}")
+        data = json.loads(result.stdout)
+        rules = {i["rule"] for i in data["design"]["issues_by_file"]["src/Box.css"]}
+        self.assertEqual(rules, {"hardcoded-border", "hardcoded-border-radius"})
+        self.assertIn("inventory", data["design"])
+
 
 if __name__ == "__main__":
     unittest.main()
